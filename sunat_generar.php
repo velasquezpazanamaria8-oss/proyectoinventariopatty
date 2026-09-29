@@ -133,21 +133,14 @@ Vista::render('sunat/generar', [
     'resultado' => $resultado,
     'fallidos'  => GeneradorMovimientos::fallidos(),
     'generados' => GeneradorMovimientos::generados(30),
-    // Acotado al almacén elegido arriba: son las mismas filas que
-    // aplicarStockInicial() va a tocar. Antes esta cuenta no filtraba por
-    // almacén y podía quedar mostrando "hay N pendientes" para siempre
-    // aunque esas N filas fueran de otro almacén y "Aplicar" no tuviera
-    // nada que hacer con ellas.
-    'inicialPendiente' => (int) DB::valor(
-        'SELECT COUNT(*) FROM sunat_stock_inicial
-          WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NULL AND cantidad > 0',
-        Empresa::param() + [':a' => $almacenId]),
+    // Acotado al almacén elegido arriba, y sin contar los que nunca se van a
+    // poder aplicar (ya tienen un movimiento en esa fecha o antes): son
+    // exactamente los mismos que aplicarStockInicial() y generar() usan, así
+    // que esta pantalla no puede quedar mostrando "pendientes" que en
+    // realidad ya están resueltos y jamás se van a aplicar.
+    'inicialPendiente' => GeneradorMovimientos::pendientesSaldoInicial($almacenId),
     // De los pendientes, los que entrarían al kardex sin valor.
-    'inicialSinCosto' => (int) DB::valor(
-        'SELECT COUNT(*) FROM sunat_stock_inicial
-          WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NULL
-            AND cantidad > 0 AND costo_unitario = 0',
-        Empresa::param() + [':a' => $almacenId]),
+    'inicialSinCosto' => GeneradorMovimientos::pendientesSaldoInicial($almacenId, 'si.costo_unitario = 0'),
     'inicialAplicado' => (int) DB::valor(
         'SELECT COUNT(*) FROM sunat_stock_inicial
           WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NOT NULL',

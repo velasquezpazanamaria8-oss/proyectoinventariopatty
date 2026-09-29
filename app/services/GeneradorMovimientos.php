@@ -105,14 +105,7 @@ class GeneradorMovimientos
             return ['aplicados' => 0, 'fecha' => null];
         }
 
-        if ($fecha === null) {
-            $primera = DB::valor(
-                'SELECT MIN(fecha_emision) FROM sunat_comprobantes WHERE ' . Empresa::filtro(),
-                Empresa::param());
-            $fecha = $primera
-                ? date('Y-m-d', strtotime($primera . ' -1 day'))
-                : date('Y-m-d');
-        }
+        $fecha ??= self::fechaSaldoInicial();
 
         $n = 0;
         $omitidos = [];
@@ -157,6 +150,36 @@ class GeneradorMovimientos
             ['productos' => $n, 'fecha' => $fecha, 'omitidos' => count($omitidos)]);
 
         return ['aplicados' => $n, 'fecha' => $fecha, 'omitidos' => $omitidos];
+    }
+
+    /** El día antes del primer comprobante de la empresa, para fechar el saldo inicial. */
+    public static function fechaSaldoInicial(): string
+    {
+        $primera = DB::valor(
+            'SELECT MIN(fecha_emision) FROM sunat_comprobantes WHERE ' . Empresa::filtro(),
+            Empresa::param());
+        return $primera ? date('Y-m-d', strtotime($primera . ' -1 day')) : date('Y-m-d');
+    }
+
+    /**
+     * Cuántos productos de un almacén tienen saldo inicial capturado y
+     * REALMENTE pendiente de aplicar (no cuenta los que nunca se van a poder
+     * aplicar porque ya tienen un movimiento en esa fecha o antes — ésos los
+     * salta aplicarStockInicial() en silencio, así que contarlos como
+     * "pendientes" bloquearía Convertir para siempre sin solución posible).
+     */
+    public static function pendientesSaldoInicial(int $almacenId, ?string $extra = null): int
+    {
+        $fecha = self::fechaSaldoInicial();
+        return (int) DB::valor(
+            'SELECT COUNT(*) FROM sunat_stock_inicial si
+              WHERE ' . Empresa::filtro('si') . ' AND si.almacen_id = :a
+                AND si.aplicado_en IS NULL AND si.cantidad > 0' . ($extra ? " AND $extra" : '') . '
+                AND NOT EXISTS (
+                  SELECT 1 FROM kardex k
+                   WHERE k.producto_id = si.producto_id AND k.almacen_id = si.almacen_id
+                     AND k.fecha <= :f)',
+            Empresa::param() + [':a' => $almacenId, ':f' => $fecha . ' 23:59:59']);
     }
 
     /**
@@ -351,11 +374,13 @@ class GeneradorMovimientos
         // El saldo inicial va SIEMPRE primero. Si se aplicara después —fechado
         // antes de movimientos ya registrados— el kardex quedaría con saldos
         // que no cuadran al leerlo por fecha. Se comprobó en pruebas.
-        $pendiente = (int) DB::valor(
-            'SELECT COUNT(*) FROM sunat_stock_inicial
-              WHERE ' . Empresa::filtro() . ' AND almacen_id = :a
-                AND aplicado_en IS NULL AND cantidad > 0',
-            Empresa::param() + [':a' => $almacenId]);
+        //
+        // Sólo cuenta el que de verdad se pueda aplicar: uno que ya tiene un
+        // movimiento en esa fecha o antes (típico: una entrada manual de
+        // arranque) nunca lo va a aplicar aplicarStockInicial() — no es un
+        // "pendiente" real, es un producto ya resuelto de otra forma. Antes
+        // se contaba igual y bloqueaba "Convertir" para siempre.
+        $pendiente = self::pendientesSaldoInicial($almacenId);
 
         if ($pendiente > 0) {
             throw new RuntimeException(
