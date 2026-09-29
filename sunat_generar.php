@@ -16,9 +16,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     try {
         if (($_POST['op'] ?? '') === 'inicial') {
             $r = GeneradorMovimientos::aplicarStockInicial($almacenId);
-            Sesion::flash($r['aplicados'] ? 'ok' : 'warning', $r['aplicados']
+            $omitidos = $r['omitidos'] ?? [];
+            $msg = $r['aplicados']
                 ? "Saldo inicial aplicado a {$r['aplicados']} producto(s), con fecha {$r['fecha']}."
-                : 'No había stock inicial pendiente de aplicar.');
+                : 'No había stock inicial pendiente de aplicar.';
+            if ($omitidos) {
+                // Sin esto, "0 aplicados" parece que no había nada que hacer,
+                // cuando en realidad SÍ había productos con saldo capturado
+                // pero se saltaron porque ya tenían movimiento antes de esa
+                // fecha (típico: se cargó una entrada manual de arranque).
+                $msg .= ' ' . count($omitidos) . ' producto(s) NO se aplicaron porque ya tenían un '
+                      . 'movimiento (entrada, ajuste) en esa fecha o antes — su stock ya viene de ahí, '
+                      . 'no del saldo inicial: ' . implode(', ', array_slice($omitidos, 0, 8))
+                      . (count($omitidos) > 8 ? '…' : '') . '.';
+            }
+            Sesion::flash($r['aplicados'] ? 'ok' : 'warning', $msg);
         }
 
         if (($_POST['op'] ?? '') === 'recalcular') {
@@ -80,17 +92,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Kardex::recalcularSaldos();
             GeneradorMovimientos::resincronizarStock();
 
-            $quedan = GeneradorMovimientos::revisar([])['total'];
+            $quedan   = GeneradorMovimientos::revisar([])['total'];
+            $omitidos = $ini['omitidos'] ?? [];
 
             Sesion::flash($error ? 'warning' : 'ok', sprintf(
                 'Rehecho: %d movimiento(s) de SUNAT deshecho(s) (los ajustes y entradas cargadas a '
                 . 'mano no se tocaron), saldo inicial aplicado a %d producto(s), '
-                . '%d comprobante(s) convertidos%s.%s%s',
+                . '%d comprobante(s) convertidos%s.%s%s%s',
                 $d['kardex'],
                 $ini['aplicados'], $convertidos,
                 $fallaron ? " ($fallaron con motivo, revise abajo)" : '',
                 $quedan ? " Quedan $quedan por convertir (se acabó el tiempo del servidor: pulse "
                           . '"Rehacer todo" de nuevo o use "Convertir siguiente lote" para seguir).' : '',
+                $omitidos ? ' ' . count($omitidos) . ' producto(s) con saldo inicial NO se aplicaron '
+                          . 'porque ya tenían un movimiento en esa fecha o antes (su stock ya viene de '
+                          . 'ahí): ' . implode(', ', array_slice($omitidos, 0, 8))
+                          . (count($omitidos) > 8 ? '…' : '') . '.' : '',
                 $error ? " Se detuvo antes de terminar: $error" : ''
             ));
         }
@@ -116,24 +133,29 @@ Vista::render('sunat/generar', [
     'resultado' => $resultado,
     'fallidos'  => GeneradorMovimientos::fallidos(),
     'generados' => GeneradorMovimientos::generados(30),
+    // Acotado al almacén elegido arriba: son las mismas filas que
+    // aplicarStockInicial() va a tocar. Antes esta cuenta no filtraba por
+    // almacén y podía quedar mostrando "hay N pendientes" para siempre
+    // aunque esas N filas fueran de otro almacén y "Aplicar" no tuviera
+    // nada que hacer con ellas.
     'inicialPendiente' => (int) DB::valor(
         'SELECT COUNT(*) FROM sunat_stock_inicial
-          WHERE ' . Empresa::filtro() . ' AND aplicado_en IS NULL AND cantidad > 0',
-        Empresa::param()),
+          WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NULL AND cantidad > 0',
+        Empresa::param() + [':a' => $almacenId]),
     // De los pendientes, los que entrarían al kardex sin valor.
     'inicialSinCosto' => (int) DB::valor(
         'SELECT COUNT(*) FROM sunat_stock_inicial
-          WHERE ' . Empresa::filtro() . ' AND aplicado_en IS NULL
+          WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NULL
             AND cantidad > 0 AND costo_unitario = 0',
-        Empresa::param()),
+        Empresa::param() + [':a' => $almacenId]),
     'inicialAplicado' => (int) DB::valor(
         'SELECT COUNT(*) FROM sunat_stock_inicial
-          WHERE ' . Empresa::filtro() . ' AND aplicado_en IS NOT NULL',
-        Empresa::param()),
+          WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NOT NULL',
+        Empresa::param() + [':a' => $almacenId]),
     // Y los que YA entraron así: el aviso llega tarde, pero es peor no darlo.
     'inicialAplicadoSinCosto' => (int) DB::valor(
         'SELECT COUNT(*) FROM sunat_stock_inicial
-          WHERE ' . Empresa::filtro() . ' AND aplicado_en IS NOT NULL
+          WHERE ' . Empresa::filtro() . ' AND almacen_id = :a AND aplicado_en IS NOT NULL
             AND cantidad > 0 AND costo_unitario = 0',
-        Empresa::param()),
+        Empresa::param() + [':a' => $almacenId]),
 ], 'Generar movimientos');
