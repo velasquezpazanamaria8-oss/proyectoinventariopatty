@@ -127,9 +127,32 @@ class DB
     }
 
     // --- Transacciones -------------------------------------------------
-    public static function iniciarTx(): void   { self::conn()->beginTransaction(); }
+    /**
+     * Antes de abrir la transacción se comprueba que la conexión siga viva.
+     * Dentro de una transacción query() ya no reconecta (perdería lo escrito),
+     * así que si el hosting la cerró mientras se esperaba a SUNAT, la primera
+     * consulta fallaba con "MySQL server has gone away". El SELECT 1 pasa por
+     * query(), que reconecta si hace falta, cuando aún no hay nada que perder.
+     */
+    public static function iniciarTx(): void
+    {
+        if (!(self::$pdo instanceof PDO) || !self::$pdo->inTransaction()) {
+            self::query('SELECT 1');
+        }
+        self::conn()->beginTransaction();
+    }
     public static function confirmarTx(): void { if (self::conn()->inTransaction()) self::conn()->commit(); }
-    public static function revertirTx(): void  { if (self::conn()->inTransaction()) self::conn()->rollBack(); }
+    public static function revertirTx(): void
+    {
+        // Con la conexión caída el rollBack también falla, y taparía el error
+        // original, que es el que explica qué pasó. MySQL ya descartó la
+        // transacción al cortarse, así que no hay nada más que deshacer.
+        try {
+            if (self::conn()->inTransaction()) self::conn()->rollBack();
+        } catch (PDOException $e) {
+            self::$pdo = null;
+        }
+    }
 
     /** Ejecuta un callable dentro de una transacción. */
     public static function transaccion(callable $fn)
