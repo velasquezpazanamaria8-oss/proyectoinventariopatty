@@ -438,6 +438,7 @@
   var registro = document.getElementById('registro');
   var seguir = false;
   var esperando = false;    // evita repetir el aviso de "espere" en cada intento
+  var cortes = 0;           // respuestas no-JSON seguidas (el proxy cortó el lote)
 
   function pinta(a) {
     document.getElementById('kOk').textContent = a.ok;
@@ -458,8 +459,25 @@
 
     fetch(window.BASE_URL + 'api/descargar_cpe.php?periodo=<?= e($periodo) ?>'
           + '&_csrf=' + encodeURIComponent(<?= json_encode(Csrf::token()) ?>))
-      .then(function (r) { return r.json().then(function (j) { j._http = r.status; return j; }); })
+      .then(function (r) {
+        return r.text().then(function (t) {
+          var j;
+          try { j = JSON.parse(t); } catch (e) { j = { _cortado: true }; }
+          j._http = r.status;
+          return j;
+        });
+      })
       .then(function (j) {
+        if (j._cortado) {
+          // El hosting cortó la petición y devolvió su página de error. El
+          // lote sigue en el servidor (ignore_user_abort) y lo guardado no se
+          // pierde: se espera y se pide el siguiente. Si se repite mucho, se para.
+          if (++cortes > 3) { anota('El servidor cortó la conexión varias veces seguidas (HTTP ' + j._http + '). Pulse «Descargar pendientes» para continuar.'); terminar(); return; }
+          anota('El servidor tardó demasiado (HTTP ' + j._http + '); se continúa en unos segundos...');
+          setTimeout(lote, 8000);
+          return;
+        }
+        cortes = 0;
         if (j._http === 409) {
           // Hay otro lote en curso: es lo normal justo después de recargar,
           // porque el anterior sigue trabajando en el servidor. No es un error,

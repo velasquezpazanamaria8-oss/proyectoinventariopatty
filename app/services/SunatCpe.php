@@ -30,19 +30,32 @@ class SunatCpe
 
     /**
      * Descarga un comprobante completo y guarda todo.
+     *
+     * $hasta es el instante (microtime) en que hay que haber terminado. Desde
+     * la pantalla la petición la corta el proxy del hosting, y si SUNAT no
+     * responde un solo comprobante puede pasar del minuto. Con plazo, cada
+     * llamada a SUNAT se recorta al tiempo que queda; si no alcanza ni para la
+     * metadata, se devuelve 'aplazado' y NO se cuenta como intento fallido:
+     * no fue SUNAT, fue el reloj. El cron no pasa plazo y espera lo que haga falta.
+     *
      * @return array resumen de lo hecho para mostrarlo en pantalla
      */
-    public static function descargar(array $cred, array $cpe): array
+    public static function descargar(array $cred, array $cpe, ?float $hasta = null): array
     {
         $ref    = self::referencia($cpe, $cred['ruc']);
         $origen = $cpe['tipo'] === 'ventas' ? '1' : '2';
         $token  = SunatApi::token($cred, SunatApi::SCOPE_CPE);
 
-        $r = ['ref' => $ref, 'items' => 0, 'archivos' => [], 'faltan' => [], 'error' => null];
+        $r = ['ref' => $ref, 'items' => 0, 'archivos' => [], 'faltan' => [], 'error' => null,
+              'aplazado' => false];
 
         // --- Metadata: de aquí salen las líneas de producto ---
-        [$code, $body] = self::pedir(self::RUTA . "$ref-$origen", $token);
+        [$code, $body] = self::pedir(self::RUTA . "$ref-$origen", $token, 30, $hasta);
 
+        if ($code === 0 && $hasta !== null && $hasta - microtime(true) < 10) {
+            $r['aplazado'] = true;           // se quedó sin tiempo: otro lote lo retoma
+            return $r;
+        }
         if ($code !== 200) {
             $r['error'] = self::explicar($code, $body);
             return $r;
@@ -61,7 +74,7 @@ class SunatCpe
         // --- Archivos ---
         $dir = self::directorio($cpe['periodo']);
         foreach (self::ARCHIVOS as $clase => $sufijo) {
-            [$c2, $b2] = self::pedir(self::RUTA . "$ref-$origen/$sufijo", $token, 45);
+            [$c2, $b2] = self::pedir(self::RUTA . "$ref-$origen/$sufijo", $token, 45, $hasta);
 
             if ($c2 !== 200) {
                 // El CDR no está disponible por esta vía: es un estado normal,
@@ -240,14 +253,24 @@ class SunatCpe
     // ------------------------------------------------------------------
 
     /** GET con reintentos: SUNAT devuelve ~8% de 500 transitorios. */
-    private static function pedir(string $ruta, string $token, int $timeout = 30): array
+    private static function pedir(string $ruta, string $token, int $timeout = 30, ?float $hasta = null): array
     {
         $espera = 2;
         $ultimo = [0, ''];
 
         for ($i = 1; $i <= 3; $i++) {
-            $ultimo = SunatApi::getCpe($ruta, $token, $timeout);
+            $t = $timeout;
+            if ($hasta !== null) {
+                $t = min($timeout, (int) floor($hasta - microtime(true)));
+                if ($t < 3) {
+                    return $ultimo;          // sin tiempo para otra llamada útil
+                }
+            }
+            $ultimo = SunatApi::getCpe($ruta, $token, $t);
             if (!SunatApi::esTransitorio($ultimo[0])) {
+                return $ultimo;
+            }
+            if ($hasta !== null && microtime(true) + $espera >= $hasta - 3) {
                 return $ultimo;
             }
             if ($i < 3) {

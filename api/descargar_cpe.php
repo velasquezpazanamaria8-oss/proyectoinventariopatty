@@ -65,9 +65,15 @@ register_shutdown_function(static function () use ($cerrojo): void {
 });
 
 // Presupuesto de tiempo del lote: se corta antes de que el servidor lo haga.
-$limite = 45;
+// $limite decide si se EMPIEZA otro comprobante; $hasta es el tope duro que
+// ninguna llamada a SUNAT puede pasar. Antes sólo existía el primero, y un
+// comprobante empezado a los 44 s con SUNAT sin responder seguía ~90 s más:
+// el proxy cortaba y la pantalla recibía su página de error en HTML
+// ("Unexpected token '<'").
+$limite = 35;
 $inicio = microtime(true);
-set_time_limit($limite + 30);
+$hasta  = $inicio + 50;
+set_time_limit(90);
 
 // Si faltan credenciales o la clave maestra no corresponde, esto lanza. Sin
 // capturarlo la respuesta sería un fatal en HTML y el navegador sólo vería
@@ -78,15 +84,27 @@ try {
     Vista::json(['ok' => false, 'error' => $e->getMessage()], 400);
 }
 
-$hechos = [];
+$hechos   = [];
+$aplazado = false;
 
 foreach (SunatCpeItem::pendientes($periodo, 25) as $cpe) {
     if (microtime(true) - $inicio > $limite) {
         break;                       // se sigue en la próxima llamada
     }
     try {
-        $r = SunatCpe::descargar($cred, $cpe);
+        $r = SunatCpe::descargar($cred, $cpe, $hasta);
 
+        // Aplazar sólo vale si el comprobante empezó tarde en el lote. El
+        // primero tuvo el tiempo entero: si aun así SUNAT no respondió, es un
+        // fallo de SUNAT y cuenta como intento; si no, uno que nunca responde
+        // se aplazaría en cada lote para siempre.
+        if ($r['aplazado'] && $hechos) {
+            $aplazado = true;
+            break;                   // se acabó el tiempo; no gasta intento
+        }
+        if ($r['aplazado']) {
+            $r['error'] = 'SUNAT no respondió tras varios intentos (transitorio, se puede reintentar).';
+        }
         if ($r['error'] !== null) {
             SunatCpeItem::anotarError((int) $cpe['id'], $r['error']);
             $hechos[] = ['ref' => $r['ref'], 'ok' => false, 'msg' => $r['error']];
@@ -105,7 +123,7 @@ foreach (SunatCpeItem::pendientes($periodo, 25) as $cpe) {
 }
 
 $avance = SunatCpeItem::avance($periodo);
-$terminado = $avance['por_intentar'] === 0 || !$hechos;
+$terminado = $avance['por_intentar'] === 0 || (!$hechos && !$aplazado);
 
 // Al acabar se retira la marca: si no, la pantalla intentaría retomar sola una
 // descarga que ya no tiene nada que hacer.
