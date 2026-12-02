@@ -550,6 +550,22 @@ try {
         }
     }
 
+    // 6i. XML subidos a mano que quedaron en ERROR
+    //
+    // Al adjuntar un XML que cuadraba con las líneas ya registradas no se
+    // cambiaba el estado, y el comprobante seguía listado como error.
+    if (existeTabla('sunat_comprobantes')) {
+        $n = DB::query("UPDATE sunat_comprobantes SET descarga_estado = 'OK'
+                         WHERE descarga_estado = 'ERROR' AND xml_path IS NOT NULL
+                           AND descarga_msg = 'XML adjuntado a mano: cuadra con lo registrado'")->rowCount();
+        if ($n) {
+            paso("[OK] $n comprobante(s) con XML subido a mano salen de la lista de errores");
+            $cambios++;
+        } else {
+            paso('[--] no hay comprobantes con XML subido a mano trabados en ERROR');
+        }
+    }
+
     // 7. Permiso para la pantalla de conexión SUNAT
     $existePermiso = (int) DB::valor("SELECT COUNT(*) FROM permisos WHERE clave = 'sunat.gestionar'");
     if (!$existePermiso) {

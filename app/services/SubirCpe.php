@@ -61,7 +61,8 @@ class SubirCpe
         $diferencias = self::contrastar($yaTiene, $leido['items']);
         SunatCpeItem::adjuntarXml($cpeId, $rutas,
             $diferencias ? 'XML adjuntado a mano: NO cuadra con las líneas registradas'
-                         : 'XML adjuntado a mano: cuadra con lo registrado');
+                         : 'XML adjuntado a mano: cuadra con lo registrado',
+            !$diferencias);
 
         if ($diferencias) {
             return sprintf('%s: XML guardado, pero OJO, no cuadra con lo que estaba registrado. %s '

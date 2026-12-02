@@ -128,12 +128,20 @@ class SunatCpeItem
      * movimientos. Lo que faltaba era el archivo firmado, que es lo que se
      * enseña en una revisión.
      */
-    public static function adjuntarXml(int $cpeId, array $rutas, string $nota): void
+    public static function adjuntarXml(int $cpeId, array $rutas, string $nota, bool $cuadra): void
     {
         $datos = [
             'xml_path'     => $rutas['xml'],
             'descarga_msg' => $nota,
         ];
+        // Si el XML cuadra, el comprobante queda resuelto: tiene sus líneas y
+        // el archivo firmado que las respalda. Sin esto seguía en ERROR y el
+        // usuario lo veía en "Comprobantes con error" por más que lo subiera.
+        // Si NO cuadra se deja como estaba, para que siga a la vista y se revise.
+        if ($cuadra) {
+            $datos['descarga_estado'] = self::OK;
+            $datos['descargado_en']   = date('Y-m-d H:i:s');
+        }
         if (!empty($rutas['cdr'])) {
             $datos['cdr_path'] = $rutas['cdr'];
         }
