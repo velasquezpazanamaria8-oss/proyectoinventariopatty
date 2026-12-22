@@ -9,17 +9,26 @@ class SunatComprobante
      * (empresa, período, tipo, serie, número): volver a sincronizar el mismo
      * período actualiza en vez de duplicar.
      *
-     * @return int filas afectadas
+     * Los comprobantes que el usuario excluyó se saltan: si no, cada
+     * sincronización volvería a traerlos.
+     *
+     * @return int cuántos se saltaron por estar excluidos
      */
     public static function guardarLote(string $periodo, string $tipo, array $filas): int
     {
+        $excluidos = self::clavesExcluidas($tipo);
+        $antes = count($filas);
+        if ($excluidos) {
+            $filas = array_values(array_filter($filas, fn($f) => !isset($excluidos[self::clave(
+                $tipo, $f['cod_tipo_cdp'] ?? null, $f['serie'] ?? null, $f['numero'] ?? null, $f['ruc_contraparte'] ?? null)])));
+        }
+        $saltados = $antes - count($filas);
         if (!$filas) {
-            return 0;
+            return $saltados;
         }
         $empresaId = Empresa::id();
 
-        return DB::transaccion(function () use ($filas, $periodo, $tipo, $empresaId) {
-            $n = 0;
+        DB::transaccion(function () use ($filas, $periodo, $tipo, $empresaId) {
             foreach ($filas as $f) {
                 $datos = [
                     'empresa_id'         => $empresaId,
@@ -53,10 +62,155 @@ class SunatComprobante
                     'INSERT INTO sunat_comprobantes (' . implode(',', $cols) . ') VALUES (' . implode(',', $ph) . ') '
                     . 'ON DUPLICATE KEY UPDATE ' . implode(', ', $sets),
                     array_combine($ph, array_values($datos)));
-                $n++;
             }
-            return $n;
         });
+        return $saltados;
+    }
+
+    // --- Comprobantes excluidos ------------------------------------------
+    //
+    // Hay comprobantes que el usuario no quiere en el inventario: el caso que
+    // lo motivó son notas de crédito emitidas sobre facturas de meses en que
+    // todavía no se llevaba stock, que al convertirse devuelven mercadería que
+    // nunca entró. Borrarlos no basta (el SIRE los vuelve a traer), así que se
+    // borran Y se recuerda su clave natural en sunat_excluidos.
+
+    /** Clave natural normalizada: número sin ceros a la izquierda, RUC sólo dígitos. */
+    private static function clave(string $tipo, $cod, $serie, $numero, $ruc): string
+    {
+        return implode('|', [
+            $tipo,
+            (string) ($cod ?: '01'),
+            strtoupper(trim((string) $serie)),
+            ltrim(trim((string) $numero), '0') ?: '0',
+            preg_replace('/\D/', '', (string) $ruc),
+        ]);
+    }
+
+    /** @return array<string,true> claves excluidas de la empresa para ese tipo */
+    private static function clavesExcluidas(string $tipo): array
+    {
+        try {
+            $filas = DB::todos(
+                'SELECT tipo, cod_tipo_cdp, serie, numero, ruc_contraparte FROM sunat_excluidos
+                  WHERE ' . Empresa::filtro() . ' AND tipo = :t', Empresa::param() + [':t' => $tipo]);
+        } catch (PDOException $e) {
+            // Tabla aún no creada (falta correr migrar.php): no hay excluidos.
+            if (str_contains($e->getMessage(), 'sunat_excluidos')) {
+                return [];
+            }
+            throw $e;
+        }
+        $out = [];
+        foreach ($filas as $f) {
+            $out[self::clave($f['tipo'], $f['cod_tipo_cdp'], $f['serie'], $f['numero'], $f['ruc_contraparte'])] = true;
+        }
+        return $out;
+    }
+
+    /**
+     * Excluye comprobantes: los borra (con sus líneas) y recuerda que no hay
+     * que volver a traerlos.
+     *
+     * Uno que ya generó una entrada o salida no se toca: borrarlo dejaría ese
+     * movimiento huérfano en el kardex, y «Deshacer todo» ya no lo reconocería
+     * como venido de SUNAT. Se devuelve aparte para avisarlo.
+     *
+     * @param int[] $ids
+     * @return array{excluidos: string[], con_movimiento: string[]}
+     */
+    public static function excluir(array $ids): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $ids))));
+        $r = ['excluidos' => [], 'con_movimiento' => []];
+        if (!$ids) {
+            return $r;
+        }
+
+        $filas = DB::todos(
+            'SELECT * FROM sunat_comprobantes WHERE ' . Empresa::filtro()
+            . ' AND id IN (' . implode(',', $ids) . ')', Empresa::param());
+
+        DB::transaccion(function () use ($filas, &$r) {
+            foreach ($filas as $c) {
+                $doc = $c['serie'] . '-' . $c['numero'];
+                if ($c['mov_id'] !== null) {
+                    $r['con_movimiento'][] = $doc;
+                    continue;
+                }
+                DB::query(
+                    'INSERT INTO sunat_excluidos
+                        (empresa_id, periodo, tipo, cod_tipo_cdp, serie, numero, ruc_contraparte,
+                         nombre_contraparte, fecha_emision, total, usuario_id)
+                     VALUES (:e, :per, :t, :cod, :s, :n, :ruc, :nom, :f, :tot, :u)
+                     ON DUPLICATE KEY UPDATE periodo = VALUES(periodo)',
+                    [':e' => $c['empresa_id'], ':per' => $c['periodo'], ':t' => $c['tipo'],
+                     ':cod' => $c['cod_tipo_cdp'], ':s' => $c['serie'], ':n' => $c['numero'],
+                     ':ruc' => $c['ruc_contraparte'], ':nom' => $c['nombre_contraparte'],
+                     ':f' => $c['fecha_emision'], ':tot' => $c['total'], ':u' => Auth::id()]);
+                // Las líneas se van por la FK ON DELETE CASCADE.
+                DB::eliminar('sunat_comprobantes', 'id = :id AND ' . Empresa::filtro(),
+                    Empresa::param() + [':id' => (int) $c['id']]);
+                $r['excluidos'][] = $doc;
+            }
+        });
+
+        if ($r['excluidos']) {
+            Auditoria::registrar('CPE_EXCLUIR', 'sunat_comprobantes', null, ['docs' => $r['excluidos']]);
+        }
+        return $r;
+    }
+
+    /** Mensaje para la pantalla tras excluir; [tipo de aviso, texto]. */
+    public static function mensajeExclusion(array $r): array
+    {
+        $partes = [];
+        if ($r['excluidos']) {
+            $partes[] = count($r['excluidos']) . ' comprobante(s) excluido(s): '
+                . implode(', ', array_slice($r['excluidos'], 0, 15))
+                . (count($r['excluidos']) > 15 ? '...' : '')
+                . '. Ya no se descargan ni se convierten, y el SIRE no los vuelve a traer.';
+        }
+        if ($r['con_movimiento']) {
+            $partes[] = 'NO se excluyeron ' . implode(', ', $r['con_movimiento'])
+                . ': ya generaron una entrada o salida en el inventario. Use primero «Deshacer» en '
+                . 'Generar movimientos, exclúyalos y vuelva a generar.';
+        }
+        if (!$partes) {
+            return ['warning', 'No se seleccionó ningún comprobante.'];
+        }
+        return [$r['con_movimiento'] ? 'warning' : 'ok', implode(' ', $partes)];
+    }
+
+    /** Excluidos de la empresa, opcionalmente de un período. */
+    public static function excluidos(?string $periodo = null): array
+    {
+        $p = Empresa::param();
+        $w = Empresa::filtro();
+        if ($periodo) { $w .= ' AND periodo = :per'; $p[':per'] = $periodo; }
+        try {
+            return DB::todos("SELECT * FROM sunat_excluidos WHERE $w ORDER BY fecha_emision, serie, numero", $p);
+        } catch (PDOException $e) {
+            if (str_contains($e->getMessage(), 'sunat_excluidos')) return [];
+            throw $e;
+        }
+    }
+
+    /**
+     * Quita la exclusión. El comprobante NO vuelve solo: vuelve la próxima vez
+     * que se traiga su período del SIRE.
+     */
+    public static function restaurarExcluido(int $id): ?string
+    {
+        $x = DB::uno('SELECT * FROM sunat_excluidos WHERE id = :id AND ' . Empresa::filtro(),
+            Empresa::param() + [':id' => $id]);
+        if (!$x) {
+            return null;
+        }
+        DB::eliminar('sunat_excluidos', 'id = :id AND ' . Empresa::filtro(), Empresa::param() + [':id' => $id]);
+        $doc = $x['serie'] . '-' . $x['numero'];
+        Auditoria::registrar('CPE_RESTAURAR', 'sunat_excluidos', $id, ['doc' => $doc]);
+        return $doc;
     }
 
     /** Cuántos comprobantes hay realmente guardados de un período y tipo. */

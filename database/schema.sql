@@ -581,6 +581,29 @@ CREATE TABLE sunat_comprobantes (
   INDEX idx_sc_fecha (empresa_id, fecha_emision)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Comprobantes que el usuario decidió no considerar (p.ej. notas de crédito
+-- de facturas de meses en que aún no se llevaba stock). Se borran de
+-- sunat_comprobantes y su clave queda aquí para que el SIRE no los vuelva a traer.
+DROP TABLE IF EXISTS sunat_excluidos;
+CREATE TABLE sunat_excluidos (
+  id             BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  empresa_id     INT UNSIGNED NOT NULL,
+  periodo        CHAR(6)      NOT NULL,
+  tipo           ENUM('ventas','compras') NOT NULL,
+  cod_tipo_cdp   VARCHAR(4)   NULL,
+  serie          VARCHAR(20)  NULL,
+  numero         VARCHAR(30)  NULL,
+  ruc_contraparte    VARCHAR(15)  NULL,
+  nombre_contraparte VARCHAR(255) NULL,
+  fecha_emision  DATE         NULL,
+  total          DECIMAL(14,2) NOT NULL DEFAULT 0,
+  usuario_id     INT UNSIGNED NULL,
+  creado_en      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_sx_emp FOREIGN KEY (empresa_id) REFERENCES empresas(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_sx (empresa_id, tipo, cod_tipo_cdp, serie, numero, ruc_contraparte),
+  INDEX idx_sx_periodo (empresa_id, periodo)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- ------------------------------------------------------------
 -- Auditoría  (RF-15)
 -- empresa_id puede ser NULL en eventos de sistema (login).

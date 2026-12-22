@@ -566,6 +566,34 @@ try {
         }
     }
 
+    // 6j. Comprobantes excluidos a pedido del usuario
+    //
+    // Notas de crédito de facturas de meses en que no se llevaba stock
+    // descuadran el inventario. Borrarlas no basta: la próxima sincronización
+    // del SIRE las volvía a traer. Esta tabla recuerda cuáles no se quieren.
+    if (!existeTabla('sunat_excluidos')) {
+        DB::query("CREATE TABLE sunat_excluidos (
+  id             BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  empresa_id     INT UNSIGNED NOT NULL,
+  periodo        CHAR(6)      NOT NULL,
+  tipo           ENUM('ventas','compras') NOT NULL,
+  cod_tipo_cdp   VARCHAR(4)   NULL,
+  serie          VARCHAR(20)  NULL,
+  numero         VARCHAR(30)  NULL,
+  ruc_contraparte    VARCHAR(15)  NULL,
+  nombre_contraparte VARCHAR(255) NULL,
+  fecha_emision  DATE         NULL,
+  total          DECIMAL(14,2) NOT NULL DEFAULT 0,
+  usuario_id     INT UNSIGNED NULL,
+  creado_en      DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_sx_emp FOREIGN KEY (empresa_id) REFERENCES empresas(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_sx (empresa_id, tipo, cod_tipo_cdp, serie, numero, ruc_contraparte),
+  INDEX idx_sx_periodo (empresa_id, periodo)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci");
+        paso('[OK] creada la tabla sunat_excluidos');
+        $cambios++;
+    } else { paso('[--] sunat_excluidos ya existe'); }
+
     // 7. Permiso para la pantalla de conexión SUNAT
     $existePermiso = (int) DB::valor("SELECT COUNT(*) FROM permisos WHERE clave = 'sunat.gestionar'");
     if (!$existePermiso) {

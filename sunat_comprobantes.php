@@ -29,6 +29,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         Vista::redirigir('sunat_comprobantes.php');
     }
 
+    if (($_POST['op'] ?? '') === 'excluir') {
+        [$tipoMsg, $msg] = SunatComprobante::mensajeExclusion(
+            SunatComprobante::excluir((array) ($_POST['ids'] ?? [])));
+        Sesion::flash($tipoMsg, $msg);
+        Vista::redirigir('sunat_comprobantes.php?' . (string) ($_POST['volver'] ?? ''));
+    }
+    if (($_POST['op'] ?? '') === 'restaurar') {
+        $doc = SunatComprobante::restaurarExcluido((int) ($_POST['id'] ?? 0));
+        Sesion::flash($doc ? 'ok' : 'warning', $doc
+            ? "$doc ya no está excluido. Volverá la próxima vez que traiga su período del SIRE."
+            : 'Ese comprobante no estaba excluido.');
+        Vista::redirigir('sunat_comprobantes.php?' . (string) ($_POST['volver'] ?? ''));
+    }
+
     try {
         $periodo = preg_replace('/\D/', '', (string) ($_POST['periodo'] ?? ''));
         if (strlen($periodo) !== 6) {
@@ -82,4 +96,5 @@ Vista::render('sunat/comprobantes', [
     'totales'        => SunatComprobante::totales($filtros),
     'filtros'        => $filtros,
     'sincronizacion' => $sincronizacion,
+    'excluidos'      => SunatComprobante::excluidos($filtros['periodo'] ?: null),
 ], 'Comprobantes SUNAT');

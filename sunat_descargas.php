@@ -35,6 +35,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             : 'No había comprobantes fallidos que reintentar.');
     }
 
+    // Comprobantes que no se quieren en el inventario (p.ej. notas de crédito
+    // de meses sin stock): se borran y el SIRE no los vuelve a traer.
+    if (($_POST['op'] ?? '') === 'excluir') {
+        [$tipoMsg, $msg] = SunatComprobante::mensajeExclusion(
+            SunatComprobante::excluir((array) ($_POST['ids'] ?? [])));
+        Sesion::flash($tipoMsg, $msg);
+    }
+
     // Carga manual del XML, para lo que SUNAT no entrega por API.
     if (($_POST['op'] ?? '') === 'subir_xml') {
         try {

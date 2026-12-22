@@ -164,7 +164,7 @@ class SunatSire
             $detalle = self::comprobantes($cred, $per, $tipo);
             $resumen = self::resumen($cred, $per, $libro);
 
-            SunatComprobante::guardarLote($per, $tipo, $detalle);
+            $excluidos = SunatComprobante::guardarLote($per, $tipo, $detalle);
 
             // Cuántos quedaron REALMENTE en la base, no cuántos se intentaron.
             // Si la clave natural colapsa dos comprobantes distintos, aquí se
@@ -178,6 +178,7 @@ class SunatSire
             $r['tipos'][$tipo] = [
                 'descargados' => count($detalle),
                 'guardados'   => $guardados,
+                'excluidos'   => $excluidos,
                 'sunat_docs'  => $resumen['documentos'],
                 'sunat_base'  => $resumen['base'],
                 'sunat_igv'   => $resumen['igv'],

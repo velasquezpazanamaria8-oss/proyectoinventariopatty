@@ -73,10 +73,21 @@
 
 <?php if ($conErrores): ?>
 <div class="tarjeta">
-  <div class="tarjeta-cab"><h2>Comprobantes con error (<?= count($conErrores) ?>)</h2></div>
+  <div class="tarjeta-cab">
+    <h2>Comprobantes con error (<?= count($conErrores) ?>)</h2>
+    <button type="submit" form="formExcluir" class="btn btn-sm btn-rojo" id="btnExcluir" disabled
+            data-confirmar="¿Excluir los comprobantes seleccionados? Se borran del sistema con sus líneas y no se vuelven a traer del SIRE ni a descargar. Se puede deshacer desde Comprobantes SUNAT › Excluidos."
+            title="Para comprobantes que no deben entrar al inventario, como notas de crédito de meses en que no se llevaba stock">
+      Excluir seleccionados</button>
+  </div>
+  <form method="post" id="formExcluir">
+    <?= Csrf::campo() ?>
+    <input type="hidden" name="op" value="excluir">
+  </form>
   <div class="tabla-scroll">
     <table class="tabla">
       <thead><tr>
+        <th class="no-export"><input type="checkbox" id="marcarTodos" style="width:auto" title="Marcar todos"></th>
         <th>Origen</th><th>RUC emisor</th><th>Comprobante</th><th>Fecha</th>
         <th class="num">Total</th><th>Contraparte</th><th>Motivo</th>
         <th class="no-export">Si no llega</th>
@@ -89,6 +100,8 @@
         $tipoDoc   = SunatComprobante::tipoDoc($c['cod_tipo_cdp']);
         $doc       = $c['serie'] . '-' . $c['numero']; ?>
         <tr>
+          <td class="no-export"><input type="checkbox" name="ids[]" value="<?= (int) $c['id'] ?>"
+                     form="formExcluir" class="marca-excluir" style="width:auto"></td>
           <td><span class="badge <?= $c['tipo'] === 'ventas' ? 'badge-ok' : '' ?>"><?= e(ucfirst($c['tipo'])) ?></span></td>
           <td><?= e($rucEmisor ?: '—') ?></td>
           <td><strong><?= e($doc) ?></strong><br>
@@ -127,6 +140,30 @@
       cuenta —del portal de SUNAT o pidiéndoselo al proveedor— y súbalo con el botón de su fila.
       De ese archivo salen las líneas de producto, que es lo único que el inventario necesita.
     </p>
+    <p style="color:var(--suave);font-size:12.5px;margin:8px 0 0">
+      Si un comprobante <strong>no debe entrar al inventario</strong> —por ejemplo, una nota de
+      crédito sobre una factura de un mes en que aún no se llevaba stock— márquelo y pulse
+      «Excluir seleccionados». También puede hacerlo desde Comprobantes SUNAT, filtrando por tipo.
+    </p>
+  </div>
+  <script>
+  (function () {
+    var todos = document.getElementById('marcarTodos');
+    var boton = document.getElementById('btnExcluir');
+    var marcas = document.querySelectorAll('.marca-excluir');
+    function actualizar() {
+      var n = document.querySelectorAll('.marca-excluir:checked').length;
+      boton.disabled = n === 0;
+      boton.textContent = n ? 'Excluir seleccionados (' + n + ')' : 'Excluir seleccionados';
+    }
+    todos.addEventListener('change', function () {
+      marcas.forEach(function (m) { m.checked = todos.checked; });
+      actualizar();
+    });
+    marcas.forEach(function (m) { m.addEventListener('change', actualizar); });
+  })();
+  </script>
+  <div>
   </div>
 </div>
 
